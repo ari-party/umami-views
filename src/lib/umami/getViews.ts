@@ -1,57 +1,115 @@
-import ky from 'ky';
+import readJsonBody from './readJsonBody';
 
-export interface XY {
+const TIME_ZONE = 'Europe/Amsterdam';
+const WINDOW_DAYS = 30;
+
+interface PageViewBucket {
   x: string;
   y: number;
 }
 
-export interface PageViews {
-  pageviews: XY[];
-  sessions: XY[];
+interface DayWindow {
+  dayKeys: string[];
+  startAt: number;
 }
 
-const oneDay = 24 * 60 * 60 * 1000;
+export interface ViewPoint {
+  x: Date;
+  y: number;
+}
+
+function getDayKey(isoTimestamp: string): string {
+  return isoTimestamp.slice(0, 10);
+}
+
+function isPageViewBucket(value: unknown): value is PageViewBucket {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'x' in value &&
+    typeof value.x === 'string' &&
+    'y' in value &&
+    typeof value.y === 'number'
+  );
+}
+
+function parsePageViewBuckets(value: unknown): PageViewBucket[] | null {
+  if (typeof value !== 'object' || value === null) return null;
+  if (!('pageviews' in value) || !Array.isArray(value.pageviews)) return null;
+
+  const candidates: unknown[] = value.pageviews;
+
+  if (!candidates.every(isPageViewBucket)) return null;
+
+  return candidates;
+}
+
+function getDayWindow(now: Date): DayWindow {
+  const dayKeyFormatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE,
+  });
+  const todayKey = dayKeyFormatter.format(now);
+  const [year, month, day] = todayKey.split('-').map(Number);
+
+  const dayKeys = Array.from({ length: WINDOW_DAYS }, (_, index) => {
+    const dayStart = new Date(Date.UTC(year, month - 1, day - index - 1));
+    return getDayKey(dayStart.toISOString());
+  });
+
+  const startAt = Date.UTC(year, month - 1, day - WINDOW_DAYS - 1);
+
+  return { dayKeys, startAt };
+}
+
+function buildViewPoints(
+  dayKeys: string[],
+  buckets: PageViewBucket[],
+): ViewPoint[] {
+  const viewsByDay = new Map<string, number>();
+
+  for (const bucket of buckets) {
+    viewsByDay.set(getDayKey(bucket.x), bucket.y);
+  }
+
+  return dayKeys.map((dayKey) => ({
+    x: new Date(`${dayKey}T00:00:00Z`),
+    y: viewsByDay.get(dayKey) ?? 0,
+  }));
+}
 
 export default async function getViews(
   websiteAPI: string,
   websiteId: string,
   token: string,
-): Promise<Array<{ x: Date; y: number }> | null> {
-  const now = Date.now();
-  const monthAgo = now - 30 * oneDay;
+): Promise<ViewPoint[] | null> {
+  const now = new Date();
+  const { dayKeys, startAt } = getDayWindow(now);
 
-  const response = await ky.get(
-    `${websiteAPI}api/websites/${websiteId}/pageviews?${new URLSearchParams({
-      startAt: String(monthAgo),
-      endAt: String(now),
-      unit: 'day',
-      timezone: 'Europe/Amsterdam',
-    })}`,
-    {
-      headers: {
-        'x-umami-share-token': token,
-        'x-umami-share-context': '1',
-      },
+  const query = new URLSearchParams({
+    startAt: String(startAt),
+    endAt: String(now.getTime()),
+    unit: 'day',
+    timezone: TIME_ZONE,
+  });
+  const url = `${websiteAPI}api/websites/${websiteId}/pageviews?${query}`;
+
+  const response = await fetch(url, {
+    headers: {
+      'x-umami-share-token': token,
+      'x-umami-share-context': '1',
     },
-  );
-  if (!response.ok) return null;
+    signal: AbortSignal.timeout(10_000),
+  });
 
-  const data = (await response.json()) as PageViews;
-
-  if (
-    typeof data !== 'object' ||
-    typeof data.pageviews !== 'object' ||
-    typeof data.sessions !== 'object'
-  )
+  if (!response.ok) {
+    await response.body?.cancel();
     return null;
+  }
 
-  const pageviews = data.pageviews
-    .map((view) => ({
-      x: new Date(view.x),
-      y: view.y,
-    }))
-    .sort((a, b) => b.x.getTime() - a.x.getTime());
+  const body = await readJsonBody(response);
+  const buckets = parsePageViewBuckets(body);
 
-  // ignore the last day
-  return pageviews.slice(1);
+  if (!buckets) return null;
+
+  return buildViewPoints(dayKeys, buckets);
 }

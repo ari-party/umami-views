@@ -2,7 +2,7 @@ import 'dotenv/config';
 
 import cors from 'cors';
 import express from 'express';
-import { JSDOM } from 'jsdom';
+import { parseHTML } from 'linkedom';
 import { optimize } from 'svgo';
 
 import getToken from './lib/umami/getToken';
@@ -11,53 +11,62 @@ import getWebsite from './lib/umami/getWebsite';
 import XYChart from './packages/xy-chart';
 import getBaseURL from './utils/getBaseURL';
 import getShareToken from './utils/getShareToken';
-import { replaceSVGContentFilterWithCamelcase } from './utils/replaceSVGContentFilterWithCamelcase';
+import replaceSVGContentFilterWithCamelcase from './utils/replaceSVGContentFilterWithCamelcase';
+
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const PORT = process.env.PORT || 8080;
+const HOSTNAME = process.env.HOSTNAME || '0.0.0.0';
+
+function parseShareURL(value: unknown): string | null {
+  if (typeof value !== 'string' || !URL.canParse(value)) return null;
+
+  const url = new URL(value);
+  const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+  const hasCredentials = url.username !== '' || url.password !== '';
+
+  return isHttp && !hasCredentials ? value : null;
+}
 
 const app = express();
 
 app.use(cors());
 
-app.get('/svg', async (req, res) => {
+app.get('/svg', async (request, response) => {
   try {
-    const { shareURL, theme, transparent } = req.query as {
-      shareURL?: string;
-      theme?: 'light' | 'dark';
-      transparent?: unknown;
-    };
+    const { shareURL: shareURLQuery, theme, transparent } = request.query;
 
-    if (!shareURL) return res.status(400).send('Missing shareURL');
+    if (!shareURLQuery) return response.status(400).send('Missing shareURL');
+
+    const shareURL = parseShareURL(shareURLQuery);
+    if (!shareURL) return response.status(400).send('Invalid shareURL');
 
     const shareId = getShareToken(shareURL);
-    if (!shareId) return res.status(400).send('Invalid shareId');
+    if (!shareId) return response.status(400).send('Invalid shareId');
 
     const websiteAPI = getBaseURL(shareURL);
 
     const tokenResponse = await getToken(websiteAPI, shareId);
     if (!tokenResponse)
-      return res.status(400).send('Failed to get share token');
+      return response.status(400).send('Failed to get share token');
+
     const { token, websiteId } = tokenResponse;
 
     const website = await getWebsite(websiteAPI, websiteId, token);
     if (!website)
-      return res.status(500).send('Failed to get website information');
+      return response.status(500).send('Failed to get website information');
 
     const views = await getViews(websiteAPI, websiteId, token);
-    if (!views) return res.status(500).send('Failed to get views');
+    if (!views) return response.status(500).send('Failed to get views');
 
-    const dom = new JSDOM(`<!DOCTYPE html><body></body>`);
-    const body = dom.window.document.querySelector('body')!;
-    const svg = dom.window.document.createElement(
-      'svg',
-    ) as unknown as SVGSVGElement;
-
-    if (!dom || !body || !svg)
-      res.status(500).send('Failed to mock dom with JSDOM');
+    const { document } = parseHTML(`<!DOCTYPE html><body></body>`);
+    const svg = document.createElementNS(SVG_NAMESPACE, 'svg');
 
     const width = 1_000;
+    const isLightTheme = String(theme).toLowerCase() === 'light';
 
-    body.append(svg);
+    document.body.append(svg);
     svg.setAttribute('width', String(width));
-    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('xmlns', SVG_NAMESPACE);
 
     XYChart(
       svg,
@@ -70,17 +79,12 @@ app.get('/svg', async (req, res) => {
             {
               label: website.domain,
               logo: '',
-              data: views
-                .map((view) => ({
-                  x: new Date(view.x),
-                  y: view.y,
-                }))
-                .sort((a, b) => b.x.getTime() - a.x.getTime()),
+              data: views,
             },
           ],
         },
         showDots: false,
-        theme: theme || 'dark',
+        theme: isLightTheme ? 'light' : 'dark',
         transparent: !!transparent,
       },
       {
@@ -90,27 +94,34 @@ app.get('/svg', async (req, res) => {
 
     const svgContent = replaceSVGContentFilterWithCamelcase(svg.outerHTML);
     const optimized = optimize(svgContent, { multipass: true }).data;
+    const expires = new Date(Date.now() + 3_600 * 1_000).toUTCString();
 
-    res
+    response
       .setHeader('content-type', 'image/svg+xml;charset=utf-8')
       .setHeader('cache-control', 'max-age=3600, stale-while-revalidate=21600')
-      .setHeader('date', String(new Date()))
-      .setHeader('expires', String(new Date(Date.now() + 3_600 * 1_000)))
+      .setHeader('expires', expires)
       .send(optimized);
   } catch (error) {
     console.warn(error);
-    if (!res.headersSent) res.status(500).send('Server error');
-  } finally {
-    // end request if something happened
-    if (!res.headersSent) res.status(520).send('Unknown');
+
+    if (!response.headersSent) response.status(500).send('Server error');
   }
 });
 
-app.get('/healthcheck', (req, res) => res.send('OK'));
+app.get('/healthcheck', (request, response) => response.send('OK'));
 
-const port = process.env.PORT || 8080;
-const hostname = process.env.HOSTNAME || '0.0.0.0';
-
-app.listen(Number(port), hostname, () =>
-  console.log(`Listening on ${hostname}:${port}`),
+const server = app.listen(Number(PORT), HOSTNAME, () =>
+  console.log(`Listening on ${HOSTNAME}:${PORT}`),
 );
+
+let isShuttingDown = false;
+
+function shutdown(): void {
+  if (isShuttingDown) process.exit(0);
+
+  isShuttingDown = true;
+  server.close(() => process.exit(0));
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

@@ -1,8 +1,7 @@
 export default function getShareToken(shareURL: string): string | null {
-  const segments = new URL(shareURL).pathname.split('/').filter(Boolean);
+  const url = new URL(shareURL);
+  const segments = url.pathname.split('/').filter(Boolean);
+  const shareIndex = segments.indexOf('share');
 
-  // https://domain.tld/[analytics/[country]/]share/[token][/domain.tld]
-  const index = segments.indexOf('share');
-
-  return index === -1 ? null : (segments[index + 1] ?? null);
+  return shareIndex === -1 ? null : (segments[shareIndex + 1] ?? null);
 }

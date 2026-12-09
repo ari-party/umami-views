@@ -1,17 +1,20 @@
-import ky from 'ky';
+import readJsonBody from './readJsonBody';
 
 export interface Website {
-  id: string;
-  name: string;
   domain: string;
-  shareId: string | null;
-  resetAt: string | null;
-  userId: string | null;
-  teamId: string | null;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string | null;
-  deletedAt: string | null;
+}
+
+function parseWebsite(value: unknown): Website | null {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('domain' in value) ||
+    typeof value.domain !== 'string'
+  ) {
+    return null;
+  }
+
+  return { domain: value.domain };
 }
 
 export default async function getWebsite(
@@ -19,17 +22,21 @@ export default async function getWebsite(
   websiteId: string,
   token: string,
 ): Promise<Website | null> {
-  const response = await ky.get(`${websiteAPI}api/websites/${websiteId}`, {
+  const url = `${websiteAPI}api/websites/${websiteId}`;
+  const response = await fetch(url, {
     headers: {
       'x-umami-share-token': token,
       'x-umami-share-context': '1',
     },
+    signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok) return null;
 
-  const data = (await response.json()) as Website;
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
 
-  if (typeof data === 'object') return data;
+  const body = await readJsonBody(response);
 
-  return null;
+  return parseWebsite(body);
 }

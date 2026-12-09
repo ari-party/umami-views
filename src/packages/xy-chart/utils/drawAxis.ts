@@ -9,6 +9,8 @@ import getFormatTimeline, {
   getTimestampFormatUnit,
 } from "./getFormatTimeline";
 
+import type { ScaleLinear } from "d3-scale";
+
 interface DrawXAxisConfig {
   xScale: AxisScale<number | Date>;
   tickCount: number;
@@ -64,7 +66,7 @@ export const drawXAxis = (
 };
 
 interface DrawYAxisConfig {
-  yScale: AxisScale<number>;
+  yScale: ScaleLinear<number, number>;
   tickCount: number;
   fontFamily: string;
   stroke: string;
@@ -75,7 +77,8 @@ export const drawYAxis = (
   { yScale, tickCount, fontFamily, stroke }: DrawYAxisConfig
 ) => {
   let type: NumberUnitType | undefined = undefined;
-  const yAxisGenerator = axisLeft(yScale)
+  const ticks = yScale.ticks(tickCount).filter((d) => d !== 0);
+  const yAxisGenerator = axisLeft<number>(yScale)
     .tickSize(1)
     .tickPadding(6)
     .ticks(tickCount, "s")
@@ -84,7 +87,7 @@ export const drawYAxis = (
         return " ";
       }
       if (!type) {
-        type = getNumberFormatUnit(d);
+        type = getNumberFormatUnit(d, ticks);
       }
 
       return getFormatNumber(d, type);

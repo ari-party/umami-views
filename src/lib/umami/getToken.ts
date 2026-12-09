@@ -1,25 +1,40 @@
-import ky from 'ky';
+import readJsonBody from './readJsonBody';
 
 export interface TokenResponse {
   websiteId: string;
   token: string;
 }
 
+function parseTokenResponse(value: unknown): TokenResponse | null {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'websiteId' in value &&
+    typeof value.websiteId === 'string' &&
+    'token' in value &&
+    typeof value.token === 'string'
+  ) {
+    return { websiteId: value.websiteId, token: value.token };
+  }
+
+  return null;
+}
+
 export default async function getToken(
   websiteAPI: string,
   shareId: string,
 ): Promise<TokenResponse | null> {
-  const response = await ky.get(`${websiteAPI}api/share/${shareId}`);
-  if (!response.ok) return null;
+  const url = `${websiteAPI}api/share/${shareId}`;
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(10_000),
+  });
 
-  const data = (await response.json()) as TokenResponse;
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
 
-  if (
-    typeof data === 'object' &&
-    typeof data.token === 'string' &&
-    typeof data.websiteId === 'string'
-  )
-    return data;
+  const body = await readJsonBody(response);
 
-  return null;
+  return parseTokenResponse(body);
 }
