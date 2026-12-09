@@ -1,18 +1,28 @@
+FROM node:24-alpine AS build
+
+RUN corepack enable && corepack prepare pnpm@10 --activate
+
+WORKDIR /server
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+
+RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
+
+COPY . .
+
+RUN pnpm build
+
 FROM node:24-alpine
 
 RUN apk --no-cache add curl
 
-RUN corepack enable && corepack prepare pnpm@10 --activate
-
-COPY . /server
 WORKDIR /server
 
-RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm fetch --frozen-lockfile
-RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
+COPY --from=build /server/dist ./
 
 EXPOSE 8080
 
 ENV PORT=8080
 ENV HOSTNAME="0.0.0.0"
 
-CMD ["pnpm", "start"]
+CMD ["node", "--optimize-for-size", "--max-old-space-size=64", "index.cjs"]
